@@ -1,0 +1,9 @@
+[project]
+name = "comfyui-cryogen"
+description = "Custom ComfyUI nodes."
+version = "0.1.0"
+
+[tool.comfy]
+PublisherId = ""
+DisplayName = "comfyui-cryogen"
+Icon = ""
