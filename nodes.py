@@ -5,6 +5,7 @@ from comfy_api.latest import ComfyExtension, io
 from .image_preview_switch import CryogenImagePreviewSwitchNode
 from .image_switch import CryogenImageSwitchNode
 from .video_switch import CryogenVideoSwitchNode
+from .wan_pair_loader import CryogenWanPairLoaderNode
 
 
 class CryogenExtension(ComfyExtension):
@@ -14,6 +15,7 @@ class CryogenExtension(ComfyExtension):
             CryogenImageSwitchNode,
             CryogenVideoSwitchNode,
             CryogenImagePreviewSwitchNode,
+            CryogenWanPairLoaderNode,
         ]
 
 
