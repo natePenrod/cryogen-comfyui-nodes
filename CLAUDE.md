@@ -6,8 +6,10 @@ Custom ComfyUI nodes.
 
 New nodes in this pack use ComfyUI's V3 schema API (`comfy_api.latest`: `io.ComfyNode`,
 `io.Schema`, `ComfyExtension` + `comfy_entrypoint`), not the classic
-`NODE_CLASS_MAPPINGS`/`INPUT_TYPES` dict style. See `CryogenImageSwitchNode` in
-[image_switch.py](image_switch.py) as the reference implementation.
+`NODE_CLASS_MAPPINGS`/`INPUT_TYPES` dict style. See `CryogenBranchSwitchBase` in
+[branch_switch.py](branch_switch.py) as the reference implementation; the typed switches
+([image_switch.py](image_switch.py), [video_switch.py](video_switch.py)) just subclass it
+with a socket type and prefix.
 
 ## Layout
 
