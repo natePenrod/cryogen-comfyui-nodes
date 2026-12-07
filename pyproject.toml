@@ -2,6 +2,7 @@
 name = "comfyui-cryogen"
 description = "Custom ComfyUI nodes."
 version = "0.1.0"
+dependencies = ["anthropic>=2.18"]
 
 [tool.comfy]
 PublisherId = ""
