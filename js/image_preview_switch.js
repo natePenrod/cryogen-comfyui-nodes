@@ -133,6 +133,8 @@ function setupNode(node) {
     // to selectedIndex — reset on reconnect since the old snapshot no longer
     // reflects the new upstream.
     const snapshotted = new Array(SLOT_COUNT).fill(false);
+    // Cache-buster per snapshot: the file name is reused on every run.
+    const snapshotVersion = new Array(SLOT_COUNT).fill(0);
     const snapshotFilename = (index) => `cryo_switch_${node.id}_slot${index + 1}.png`;
 
     // Slot-area height and tab size follow from node width alone (slotLayout).
@@ -246,13 +248,9 @@ function setupNode(node) {
         height: 100%;
         padding: 0;
         font-size: 10px;
-        background: #1e1e1e;
-        color: #333;
-        border: 1px solid #3a3a3a;
+        border: 1px solid;
         border-radius: 2px;
-        cursor: default;
     `;
-    saveBtn.disabled = true;
     saveRow.appendChild(saveBtn);
     slotRoot.appendChild(saveRow);
 
@@ -308,10 +306,10 @@ function setupNode(node) {
             min-width: 0;
         `;
 
-        // Container holds both thumb and label, absolutely stacked. applyLayout()
-        // sets its height to the card's inner width, so the tabs are square and
-        // grow as the node widens; every card stays the same height regardless
-        // of lock state.
+        // Container holds thumb, number label and state badge, absolutely stacked.
+        // applyLayout() sets its height to the card's inner width, so the tabs are
+        // square and grow as the node widens; every card stays the same height
+        // regardless of state.
         const topArea = document.createElement("div");
         topArea.style.cssText = `
             position: relative;
@@ -332,6 +330,11 @@ function setupNode(node) {
             object-fit: contain;
             display: none;
         `;
+        // A live thumbnail can vanish (e.g. temp files cleared on server restart).
+        thumb.addEventListener("error", () => {
+            thumb.style.display = "none";
+            label.style.display = "flex";
+        });
 
         const label = document.createElement("div");
         label.style.cssText = `
@@ -347,8 +350,30 @@ function setupNode(node) {
         `;
         label.textContent = String(index + 1);
 
+        const badge = document.createElement("div");
+        badge.style.cssText = `
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            max-width: calc(100% - 4px);
+            box-sizing: border-box;
+            padding: 1px 3px;
+            border-radius: 2px;
+            background: rgba(0, 0, 0, 0.75);
+            font-size: 8px;
+            font-weight: bold;
+            line-height: 10px;
+            letter-spacing: 0.3px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            pointer-events: none;
+            user-select: none;
+        `;
+
         topArea.appendChild(thumb);
         topArea.appendChild(label);
+        topArea.appendChild(badge);
 
         const btnRow = document.createElement("div");
         btnRow.style.cssText = `display: flex; gap: 2px; width: 100%; height: ${BTN_H}px; flex-shrink: 0;`;
@@ -359,226 +384,229 @@ function setupNode(node) {
             height: 100%;
             padding: 0;
             font-size: 9px;
-            background: #1e1e1e;
-            color: #555;
-            border: 1px solid #3a3a3a;
+            border: 1px solid;
             border-radius: 2px;
-            cursor: pointer;
             min-width: 0;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
         `;
 
-        const passBtn = document.createElement("button");
-        passBtn.textContent = "Pass";
-        passBtn.style.cssText = `
-            flex: 0 0 auto;
+        // Icon-only "re-capture" button, shown only for locked file-based slots.
+        const refreshBtn = document.createElement("button");
+        refreshBtn.textContent = "↻";
+        refreshBtn.style.cssText = `
+            flex: 0 0 ${BTN_H}px;
             height: 100%;
-            padding: 0 4px;
-            font-size: 9px;
-            background: #1e1e1e;
-            color: #555;
-            border: 1px solid #3a3a3a;
+            padding: 0;
+            font-size: 11px;
+            line-height: 1;
+            border: 1px solid;
             border-radius: 2px;
-            cursor: pointer;
             display: none;
         `;
 
         btnRow.appendChild(primaryBtn);
-        btnRow.appendChild(passBtn);
+        btnRow.appendChild(refreshBtn);
 
         el.appendChild(topArea);
         el.appendChild(btnRow);
 
         el.addEventListener("click", (e) => {
-            if (e.target !== primaryBtn && e.target !== passBtn) activateSlot(index);
+            if (!btnRow.contains(e.target)) activateSlot(index);
         });
         primaryBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             handlePrimaryAction(index);
         });
-        passBtn.addEventListener("click", (e) => {
+        refreshBtn.addEventListener("click", (e) => {
             e.stopPropagation();
-            handleExitLockMode(index);
+            captureSlot(index, refreshBtn);
         });
 
-        return { el, topArea, thumb, label, primaryBtn, passBtn };
+        return { el, topArea, thumb, label, badge, btnRow, primaryBtn, refreshBtn, thumbUrl: null };
+    }
+
+    // ── Button styling ────────────────────────────────────────────────────────
+    // Only genuinely disabled buttons are grey; every enabled button is clearly lit.
+    const BUTTON_LOOKS = {
+        normal: { color: "#ddd", border: "#555", background: "#2a2a2a" },
+        accent: { color: "#f0b429", border: "#8a6000", background: "#2a2410" },
+        disabled: { color: "#555", border: "#333", background: "#1a1a1a" },
+    };
+
+    function setButton(btn, { text, title = "", enabled = true, look = "normal", visible = true }) {
+        btn.style.display = visible ? "block" : "none";
+        if (!visible) return;
+        if (text !== undefined) btn.textContent = text;
+        btn.title = title;
+        btn.disabled = !enabled;
+        const s = BUTTON_LOOKS[enabled ? look : "disabled"];
+        btn.style.color = s.color;
+        btn.style.borderColor = s.border;
+        btn.style.background = s.background;
+        btn.style.cursor = enabled ? "pointer" : "default";
     }
 
     // ── Slot state ────────────────────────────────────────────────────────────
+    // live    — default: shows whatever the connected source currently produces.
+    // locked  — frozen to a captured image; the source no longer runs for this slot.
+    // pending — lock requested but nothing captured yet (older workflows); the next
+    //           run with this slot selected captures the image (see Python execute).
     function getLockState(index) {
         const lock = getLock(index);
         const file = getLockFile(index);
-        if (!lock) return "passthrough";
+        if (!lock) return "live";
         return file ? "locked" : "pending";
     }
 
-    function applySlotVisual(index) {
-        const { el, thumb, label, primaryBtn, passBtn } = slots[index];
+    // Everything the UI needs to know about a slot, derived from graph + properties.
+    function slotInfo(index) {
         const state = getLockState(index);
+        const upstream = getUpstreamNode(index);
+        const fileRef = upstream ? getUpstreamFileRef(upstream) : null;
+        return { state, upstream, fileRef, canCapture: !!(fileRef || snapshotted[index]) };
+    }
+
+    const viewUrl = (filename, type, subfolder = "", t = null) => {
+        const params = new URLSearchParams({ filename, type });
+        if (subfolder) params.set("subfolder", subfolder);
+        if (t !== null) params.set("t", t);
+        return `/view?${params}`;
+    };
+
+    // Image a live slot would show right now, if any (no execution needed).
+    function liveImageUrl(index, fileRef) {
+        if (fileRef) return viewUrl(fileRef.filename, "input", fileRef.subfolder);
+        if (snapshotted[index]) return viewUrl(snapshotFilename(index), "temp", "", snapshotVersion[index]);
+        return null;
+    }
+
+    function setThumb(slot, url, opacity) {
+        if (url !== slot.thumbUrl) {
+            slot.thumbUrl = url;
+            if (url) slot.thumb.src = url;
+            else slot.thumb.removeAttribute("src");
+        }
+        slot.thumb.style.display = url ? "block" : "none";
+        slot.thumb.style.opacity = String(opacity);
+        slot.label.style.display = url ? "none" : "flex";
+    }
+
+    const TIP_LOCK = "Lock: freeze this slot's current image so its source no longer runs.";
+    const TIP_LOCK_NOT_RUN = "Nothing to lock yet: run the workflow with this slot selected to generate an image.";
+    const TIP_NOT_CONNECTED = "Nothing is connected to this slot.";
+    const TIP_UNLOCK = "Unlock: go back to showing this slot's live input.";
+    const TIP_REFRESH = "Re-capture: lock the file currently selected in the connected loader.";
+    const TIP_CANCEL = "This slot will lock the next image it generates. Cancel to keep it live.";
+
+    function applySlotVisual(index) {
+        const slot = slots[index];
+        const { el, label, badge, btnRow, primaryBtn, refreshBtn } = slot;
+        const { state, upstream, fileRef, canCapture } = slotInfo(index);
         const isSelected = index === selectedIndex;
+        const n = index + 1;
 
         el.style.borderColor = isSelected ? "#4a9eff"
             : state === "locked" ? "#e6a817"
             : "#333";
+        label.style.color = isSelected ? "#4a9eff" : "#555";
 
         if (state === "locked") {
-            const filename = getLockFile(index);
-            thumb.src = `/view?filename=${encodeURIComponent(filename)}&type=input&t=${Date.now()}`;
-            thumb.style.display = "block";
-            label.style.display = "none";
-            primaryBtn.disabled = false;
-            primaryBtn.style.cursor = "pointer";
-
-            const upstream = getUpstreamNode(index);
-            const fileRef = upstream ? getUpstreamFileRef(upstream) : null;
-            if (fileRef) {
-                // File-based: Refresh re-captures the current file state.
-                primaryBtn.textContent = "Refresh";
-                primaryBtn.style.color = "#e6a817";
-                primaryBtn.style.borderColor = "#8a6000";
-                passBtn.style.display = "block";
-            } else {
-                // Computation node: Refresh has no meaning — only Unlock matters.
-                primaryBtn.textContent = "Unlock";
-                primaryBtn.style.color = "#aaa";
-                primaryBtn.style.borderColor = "#3a3a3a";
-                passBtn.style.display = "none";
-            }
+            setThumb(slot, viewUrl(getLockFile(index), "input"), 1);
+            badge.textContent = `${n} · LOCKED`;
+            badge.style.color = "#f0b429";
+            setButton(primaryBtn, { text: "Unlock", title: TIP_UNLOCK, look: "accent" });
+            setButton(refreshBtn, { title: TIP_REFRESH, visible: !!fileRef });
+            btnRow.title = "";
         } else if (state === "pending") {
-            thumb.style.display = "none";
-            thumb.src = "";
-            label.style.display = "flex";
-            label.style.color = isSelected ? "#4a9eff" : "#888";
-            label.textContent = String(index + 1);
-            primaryBtn.style.borderColor = "#3a3a3a";
-
-            const upstream = getUpstreamNode(index);
-            const fileRef = upstream ? getUpstreamFileRef(upstream) : null;
-            if (fileRef || snapshotted[index]) {
-                primaryBtn.textContent = "Capture";
-                primaryBtn.style.color = "#aaa";
-                primaryBtn.disabled = false;
-                primaryBtn.style.cursor = "pointer";
-            } else if (upstream) {
-                primaryBtn.textContent = "Run graph";
-                primaryBtn.style.color = "#555";
-                primaryBtn.disabled = true;
-                primaryBtn.style.cursor = "default";
-            } else {
-                primaryBtn.textContent = "No input";
-                primaryBtn.style.color = "#444";
-                primaryBtn.disabled = true;
-                primaryBtn.style.cursor = "default";
-            }
-            passBtn.style.display = "block";
+            setThumb(slot, null, 1);
+            badge.textContent = `${n} · WAITING`;
+            badge.style.color = "#7fb8ff";
+            setButton(primaryBtn, { text: "Cancel", title: TIP_CANCEL });
+            setButton(refreshBtn, { visible: false });
+            btnRow.title = "";
         } else {
-            // passthrough
-            thumb.style.display = "none";
-            thumb.src = "";
-            label.style.display = "flex";
-            label.style.color = isSelected ? "#4a9eff" : "#555";
-            label.textContent = String(index + 1);
-            primaryBtn.style.borderColor = "#3a3a3a";
-            passBtn.style.display = "none";
-
-            const upstream = getUpstreamNode(index);
-            const fileRef = upstream ? getUpstreamFileRef(upstream) : null;
-            if (fileRef || snapshotted[index]) {
-                // Already generated (or a static file) — locking captures
-                // what's already there. It never triggers a new render, so
-                // this is only ever enabled after generation, never before.
-                primaryBtn.textContent = "Lock";
-                primaryBtn.style.color = "#aaa";
-                primaryBtn.disabled = false;
-                primaryBtn.style.cursor = "pointer";
-            } else if (upstream) {
-                primaryBtn.textContent = "Generate first";
-                primaryBtn.style.color = "#444";
-                primaryBtn.disabled = true;
-                primaryBtn.style.cursor = "default";
-            } else {
-                primaryBtn.textContent = "No input";
-                primaryBtn.style.color = "#333";
-                primaryBtn.disabled = true;
-                primaryBtn.style.cursor = "default";
-            }
+            setThumb(slot, liveImageUrl(index, fileRef), 0.6);
+            badge.textContent = upstream ? `${n} · LIVE` : `${n} · EMPTY`;
+            badge.style.color = upstream ? "#bbb" : "#666";
+            const title = canCapture ? TIP_LOCK : upstream ? TIP_LOCK_NOT_RUN : TIP_NOT_CONNECTED;
+            setButton(primaryBtn, { text: "Lock", title, enabled: canCapture });
+            setButton(refreshBtn, { visible: false });
+            // Disabled buttons don't reliably show their own tooltip.
+            btnRow.title = canCapture ? "" : title;
         }
     }
 
     // ── Lock actions ──────────────────────────────────────────────────────────
-    async function handlePrimaryAction(index) {
-        if (getLockState(index) === "locked") {
-            const upstream = getUpstreamNode(index);
-            const fileRef = upstream ? getUpstreamFileRef(upstream) : null;
-            if (!fileRef) {
-                // Computation node showing "Unlock" — just exit lock mode.
-                handleExitLockMode(index);
-                return;
-            }
-            // File-based "Refresh" — clear file then re-capture from current state.
-            setLockFile(index, "");
-        }
-        await enterOrCapture(index);
+    function handlePrimaryAction(index) {
+        if (getLockState(index) === "live") captureSlot(index, slots[index].primaryBtn);
+        else unlockSlot(index);
     }
 
-    async function enterOrCapture(index) {
+    // Copies the slot's current image (loader file or last snapshot) into the input
+    // folder and locks the slot to it. Never triggers a render: only an image that
+    // already exists can be locked.
+    async function captureSlot(index, busyBtn) {
         const upstream = getUpstreamNode(index);
         if (!upstream) return;
-
         const fileRef = getUpstreamFileRef(upstream)
             ?? (snapshotted[index]
                 ? { filename: snapshotFilename(index), subfolder: "", file_type: "temp" }
                 : null);
+        if (!fileRef) return;
 
-        if (fileRef) {
-            const { primaryBtn } = slots[index];
-            const prevText = primaryBtn.textContent;
-            primaryBtn.textContent = "•••";
-            primaryBtn.disabled = true;
-
-            try {
-                const resp = await api.fetchApi("/cryogen/lock_file", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(fileRef),
-                });
-                const data = await resp.json();
-                if (data.success) {
-                    setLock(index, 1);
-                    setLockFile(index, data.filename);
-                    applySlotVisual(index);
-                    if (index === selectedIndex) activateSlot(index);
-                } else {
-                    primaryBtn.textContent = prevText;
-                    primaryBtn.disabled = false;
-                    applySlotVisual(index);
-                }
-            } catch (err) {
-                console.error("[CryogenImagePreviewSwitch] Capture error:", err);
-                primaryBtn.textContent = prevText;
-                primaryBtn.disabled = false;
-                applySlotVisual(index);
+        busyBtn.textContent = "•••";
+        busyBtn.disabled = true;
+        try {
+            const resp = await api.fetchApi("/cryogen/lock_file", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(fileRef),
+            });
+            const data = await resp.json();
+            if (data.success) {
+                setLock(index, 1);
+                setLockFile(index, data.filename);
+            } else {
+                console.error("[CryogenImagePreviewSwitch] Lock failed:", data.error);
             }
-        } else {
-            // Only reachable via Refresh on a locked slot with no current
-            // snapshot (e.g. upstream reconnected since locking). The Lock
-            // button itself is disabled until a snapshot exists, so this is
-            // never how a fresh lock is created — only generated images get
-            // locked, never the trigger for generating one.
-            setLock(index, 1);
-            setLockFile(index, "");
-            applySlotVisual(index);
-            activateSlot(index);
+        } catch (err) {
+            console.error("[CryogenImagePreviewSwitch] Lock error:", err);
         }
+        if (busyBtn === slots[index].refreshBtn) busyBtn.textContent = "↻";
+        applySlotVisual(index);
+        if (index === selectedIndex) activateSlot(index);
     }
 
-    function handleExitLockMode(index) {
+    function unlockSlot(index) {
         setLock(index, 0);
         setLockFile(index, "");
         applySlotVisual(index);
         if (index === selectedIndex) activateSlot(index);
+    }
+
+    // Snapshots live in ComfyUI's temp folder and survive a page reload (not a
+    // server restart). Ask the server which ones exist so already-generated slots
+    // stay lockable after reloading the workflow.
+    async function probeSnapshots() {
+        const found = await Promise.all(slots.map(async (_, i) => {
+            if (snapshotted[i] || !getUpstreamNode(i)) return false;
+            try {
+                const resp = await api.fetchApi(viewUrl(snapshotFilename(i), "temp"), { method: "HEAD", cache: "no-store" });
+                return resp.ok;
+            } catch (_) {
+                return false;
+            }
+        }));
+        if (!found.some(Boolean)) return;
+        found.forEach((ok, i) => {
+            if (!ok) return;
+            snapshotted[i] = true;
+            snapshotVersion[i] = Date.now();
+            applySlotVisual(i);
+        });
+        if (found[selectedIndex]) activateSlot(selectedIndex);
     }
 
     // ── Save to output ────────────────────────────────────────────────────────
@@ -596,16 +624,13 @@ function setupNode(node) {
     }
 
     function updateSaveButton() {
-        const fileRef = getSaveFileRef(selectedIndex);
-        if (fileRef) {
-            saveBtn.disabled = false;
-            saveBtn.style.color = "#aaa";
-            saveBtn.style.cursor = "pointer";
-        } else {
-            saveBtn.disabled = true;
-            saveBtn.style.color = "#333";
-            saveBtn.style.cursor = "default";
-        }
+        const enabled = !!getSaveFileRef(selectedIndex);
+        setButton(saveBtn, {
+            enabled,
+            title: enabled
+                ? "Save the selected slot's image to the save directory."
+                : "Nothing to save yet for the selected slot.",
+        });
     }
 
     saveBtn.addEventListener("click", async () => {
@@ -625,7 +650,7 @@ function setupNode(node) {
             const data = await resp.json();
             if (data.success) {
                 saveBtn.textContent = "Saved ✓";
-                saveBtn.title = data.path ?? "";
+                console.info("[CryogenImagePreviewSwitch] Saved to", data.path);
             } else {
                 saveBtn.textContent = "Failed ✗";
                 console.error("[CryogenImagePreviewSwitch] Save failed:", data.error);
@@ -674,10 +699,8 @@ function setupNode(node) {
     async function getPreviewUrl(slotIndex) {
         const state = getLockState(slotIndex);
 
-        if (state === "locked") {
-            const filename = getLockFile(slotIndex);
-            return `/view?filename=${encodeURIComponent(filename)}&type=input&t=${Date.now()}`;
-        }
+        if (state === "locked") return viewUrl(getLockFile(slotIndex), "input");
+        if (state === "pending") return null;
 
         // File-based upstreams (Load Image) are always read live from their
         // current widget value — no execution needed, so this must win over
@@ -686,17 +709,13 @@ function setupNode(node) {
         // would keep showing the old snapshot.
         const upstream = getUpstreamNode(slotIndex);
         const fileRef = upstream ? getUpstreamFileRef(upstream) : null;
-        if (fileRef) {
-            const params = new URLSearchParams({ filename: fileRef.filename, type: "input", t: Date.now() });
-            if (fileRef.subfolder) params.set("subfolder", fileRef.subfolder);
-            return `/view?${params}`;
-        }
+        if (fileRef) return viewUrl(fileRef.filename, "input", fileRef.subfolder, Date.now());
 
         // Computation nodes have no live file to read — fall back to the
         // last resolved snapshot, the only way those slots get a preview
         // without re-running the graph.
         if (snapshotted[slotIndex]) {
-            return `/view?filename=${encodeURIComponent(snapshotFilename(slotIndex))}&type=temp&t=${Date.now()}`;
+            return viewUrl(snapshotFilename(slotIndex), "temp", "", snapshotVersion[slotIndex]);
         }
 
         return null;
@@ -732,20 +751,12 @@ function setupNode(node) {
         if (url) {
             showLargePreview(url);
         } else {
-            const state = getLockState(index);
-            if (state === "pending") {
-                const upstream = getUpstreamNode(index);
-                const fileRef = upstream ? getUpstreamFileRef(upstream) : null;
-                previewText = fileRef
-                    ? `Slot ${index + 1} — click Capture to lock`
-                    : upstream
-                        ? `Slot ${index + 1} — run graph to capture`
-                        : `Slot ${index + 1} — not connected`;
-            } else {
-                previewText = getSlotInput(index)?.link
-                    ? "No image available"
-                    : `Slot ${index + 1} — not connected`;
-            }
+            const n = index + 1;
+            previewText = !getUpstreamNode(index)
+                ? `Slot ${n} — nothing connected`
+                : getLockState(index) === "pending"
+                    ? `Slot ${n} — waiting: the next run locks the image it generates`
+                    : `Slot ${n} — live: run the workflow to generate an image`;
             app.graph?.setDirtyCanvas(true, true);
         }
         updateSaveButton();
@@ -780,6 +791,7 @@ function setupNode(node) {
 
         if (images.some((img) => img.type === "temp")) {
             snapshotted[selectedIndex] = true;
+            snapshotVersion[selectedIndex] = Date.now();
         }
 
         const anySelected = newlyLocked.some(({ slot }) => slot - 1 === selectedIndex)
@@ -792,6 +804,8 @@ function setupNode(node) {
         selectedIndex = getSelectedIndex();
         slots.forEach((_, i) => applySlotVisual(i));
         activateSlot(selectedIndex);
+        // Links and upstream nodes may still be loading; probe once the graph settles.
+        setTimeout(probeSnapshots, 0);
     };
 
     // ── Init ──────────────────────────────────────────────────────────────────
