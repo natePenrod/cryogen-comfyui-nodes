@@ -7,6 +7,7 @@ from .csv_dedupe import CryogenCsvDedupeNode
 from .image_preview_switch import CryogenImagePreviewSwitchNode
 from .image_switch import CryogenImageSwitchNode
 from .save_image_text import CryogenSaveImageTextNode
+from .string_switch import CryogenStringSwitchNode
 from .video_switch import CryogenVideoSwitchNode
 from .wan_pair_loader import CryogenWanPairLoaderNode
 
@@ -22,6 +23,7 @@ class CryogenExtension(ComfyExtension):
             CryogenCsvDedupeNode,
             CryogenClaudeNode,
             CryogenSaveImageTextNode,
+            CryogenStringSwitchNode,
         ]
 
 
