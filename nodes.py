@@ -2,6 +2,7 @@ from typing_extensions import override
 
 from comfy_api.latest import ComfyExtension, io
 
+from .checkpoint_index_loader import CryogenCheckpointByIndexNode
 from .claude_node import CryogenClaudeNode
 from .csv_dedupe import CryogenCsvDedupeNode
 from .image_preview_switch import CryogenImagePreviewSwitchNode
@@ -24,6 +25,7 @@ class CryogenExtension(ComfyExtension):
             CryogenClaudeNode,
             CryogenSaveImageTextNode,
             CryogenStringSwitchNode,
+            CryogenCheckpointByIndexNode,
         ]
 
 
