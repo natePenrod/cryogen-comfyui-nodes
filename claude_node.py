@@ -84,8 +84,8 @@ def no_credentials_message(detail: str = "") -> str:
     )
 
 
-def build_system(global_instructions: str, family_instructions: str) -> str:
-    return "\n\n".join(part.strip() for part in (global_instructions, family_instructions) if part and part.strip())
+def build_system(global_instructions: str, task_instructions: str) -> str:
+    return "\n\n".join(part.strip() for part in (global_instructions, task_instructions) if part and part.strip())
 
 
 class CryogenClaudeNode(io.ComfyNode):
@@ -120,11 +120,15 @@ class CryogenClaudeNode(io.ComfyNode):
                                tooltip="'reuse answer': no new API call unless an input changed. 'new answer every run': always ask Claude again."),
                 io.String.Input("global_instructions", multiline=True, default="",
                                 tooltip="Rules for every request (sent as the first part of the system prompt)."),
-                io.String.Input("family_instructions", multiline=True, default="",
-                                tooltip="Rules for one family of prompts, e.g. SDXL or FLUX (second part of the system prompt)."),
+                io.String.Input("task_instructions", multiline=True, default="",
+                                tooltip="Rules for one kind of task, e.g. SDXL prompts or image descriptions (second part of the system prompt)."),
                 io.String.Input("prompt", multiline=True, default="",
                                 tooltip="This run's request. Sent after the images."),
                 _io.Autogrow.Input("images", template=images),
+                io.Boolean.Input("label_images", default=True,
+                                 tooltip="Put 'Image 1:', 'Image 2:', ... before each image so the prompt can "
+                                         "refer to them by number. Images are numbered in input order; each "
+                                         "frame of a batch counts as one image."),
             ],
             outputs=[
                 io.String.Output("text", display_name="text"),
@@ -147,7 +151,7 @@ class CryogenClaudeNode(io.ComfyNode):
 
     @classmethod
     async def execute(cls, model, effort, max_tokens, max_image_size, on_rerun,
-                      global_instructions, family_instructions, prompt, images) -> io.NodeOutput:
+                      global_instructions, task_instructions, prompt, images, label_images=True) -> io.NodeOutput:
         import anthropic
 
         content = []
@@ -156,6 +160,8 @@ class CryogenClaudeNode(io.ComfyNode):
                           key=lambda k: int(k[len("image"):] or 0)):
             for frame in images[key]:
                 data, w, h = frame_to_png(frame, max_image_size)
+                if label_images:
+                    content.append({"type": "text", "text": f"Image {len(image_token_counts) + 1}:"})
                 content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}})
                 image_token_counts.append(image_tokens(w, h))
         if prompt.strip():
@@ -169,7 +175,7 @@ class CryogenClaudeNode(io.ComfyNode):
             output_config={"effort": effort},
             messages=[{"role": "user", "content": content}],
         )
-        system = build_system(global_instructions, family_instructions)
+        system = build_system(global_instructions, task_instructions)
         if system:
             request["system"] = system
 
