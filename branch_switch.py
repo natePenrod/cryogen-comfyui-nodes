@@ -51,7 +51,9 @@ class CryogenBranchSwitchBase(io.ComfyNode):
                 io.Array.Input("branch_names", extra_dict={"widgetType": "COMFY_BRANCH_INPUT_NAMES", "socketless": True}),
             ],
             outputs=[
-                cls.SOCKET.Output(),
+                cls.SOCKET.Output(cls.PREFIX, display_name=cls.PREFIX),
+                io.String.Output("name", display_name="name",
+                                 tooltip="The selected input's name as shown on the node (rename an input to change it)."),
             ],
             hidden=[io.Hidden.unique_id, io.Hidden.extra_pnginfo],
         )
@@ -91,9 +93,10 @@ class CryogenBranchSwitchBase(io.ComfyNode):
     @classmethod
     def execute(cls, enabled, branch, branch_names, autogrow) -> io.NodeOutput:
         if not enabled:
-            return io.NodeOutput(ExecutionBlocker(None))
+            return io.NodeOutput(ExecutionBlocker(None), ExecutionBlocker(None))
         key = cls._branch_key(branch, branch_names)
         value = autogrow.get(key) if key is not None else None
         if value is None:
-            return io.NodeOutput(ExecutionBlocker(f"{cls.DISPLAY_NAME}: '{branch}' is not connected"))
-        return io.NodeOutput(value)
+            blocker = ExecutionBlocker(f"{cls.DISPLAY_NAME}: '{branch}' is not connected")
+            return io.NodeOutput(blocker, blocker)
+        return io.NodeOutput(value, branch)
