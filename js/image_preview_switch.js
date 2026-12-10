@@ -105,6 +105,11 @@ app.registerExtension({
                     message?.auto_saved ?? [],
                 );
             }
+            const settings = message?.cryo_save_settings?.[0];
+            if (settings) {
+                this.properties = this.properties ?? {};
+                this.properties.last_save_settings = settings;
+            }
         };
     },
 });
@@ -623,6 +628,14 @@ function setupNode(node) {
         return upstream ? getUpstreamFileRef(upstream) : null;
     }
 
+    // A widget's value, or, when another node is wired into it, the value that input
+    // had on the last run (the frontend can't read a wired-in value itself).
+    function saveSetting(name) {
+        const wired = node.inputs?.find((inp) => inp.name === name)?.link != null;
+        if (wired) return node.properties?.last_save_settings?.[name] ?? "";
+        return node.widgets?.find((w) => w.name === name)?.value ?? "";
+    }
+
     function updateSaveButton() {
         const enabled = !!getSaveFileRef(selectedIndex);
         setButton(saveBtn, {
@@ -641,11 +654,14 @@ function setupNode(node) {
         saveBtn.disabled = true;
 
         try {
-            const saveDirectory = node.widgets?.find((w) => w.name === "save_directory")?.value ?? "";
             const resp = await api.fetchApi("/cryogen/save_image", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ ...fileRef, save_directory: saveDirectory }),
+                body: JSON.stringify({
+                    ...fileRef,
+                    save_directory: saveSetting("save_directory"),
+                    filename_prefix: saveSetting("filename_prefix"),
+                }),
             });
             const data = await resp.json();
             if (data.success) {

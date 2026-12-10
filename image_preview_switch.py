@@ -20,7 +20,6 @@ from server import PromptServer
 SLOT_COUNT = 5
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
 SAVE_PREFIX = "CryoSave"
-_SAVE_NAME = re.compile(rf"^{SAVE_PREFIX}_(\d+)", re.IGNORECASE)
 
 
 def _contained_path(base, *parts):
@@ -53,9 +52,16 @@ def resolve_save_directory(raw):
     return path
 
 
-def _next_save_path(directory, ext):
-    counters = [int(m.group(1)) for name in os.listdir(directory) if (m := _SAVE_NAME.match(name))]
-    return os.path.join(directory, f"{SAVE_PREFIX}_{max(counters, default=0) + 1:05}{ext}")
+def save_prefix(raw):
+    """Filename prefix with characters Windows can't use replaced; blank -> CryoSave."""
+    prefix = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", (raw or "").strip()).strip(". ")
+    return prefix or SAVE_PREFIX
+
+
+def _next_save_path(directory, ext, prefix=SAVE_PREFIX):
+    pattern = re.compile(rf"^{re.escape(prefix)}_(\d+)", re.IGNORECASE)
+    counters = [int(m.group(1)) for name in os.listdir(directory) if (m := pattern.match(name))]
+    return os.path.join(directory, f"{prefix}_{max(counters, default=0) + 1:05}{ext}")
 
 
 def _metadata(prompt, extra_pnginfo):
@@ -106,6 +112,13 @@ class CryogenImagePreviewSwitchNode(io.ComfyNode):
                         "path is a subfolder of the output folder; an absolute path is used as is."
                     ),
                 ),
+                io.String.Input(
+                    "filename_prefix",
+                    default="",
+                    optional=True,
+                    tooltip="Saved files are named PREFIX_00001.png, PREFIX_00002.png, ... Blank: CryoSave. "
+                            "Can be wired from another node, e.g. a checkpoint or switch name.",
+                ),
             ],
             outputs=[
                 io.Image.Output("image", display_name="image"),
@@ -148,7 +161,7 @@ class CryogenImagePreviewSwitchNode(io.ComfyNode):
         return _load_png(path) if path is not None and os.path.isfile(path) else None
 
     @classmethod
-    def _auto_save(cls, image, slot, save_directory, pnginfo):
+    def _auto_save(cls, image, slot, save_directory, prefix, pnginfo):
         digest = hashlib.sha1(image.cpu().numpy().tobytes()).hexdigest()
         key = (str(cls.hidden.unique_id), slot)
         if cls._last_auto_saved.get(key) == digest:
@@ -156,14 +169,15 @@ class CryogenImagePreviewSwitchNode(io.ComfyNode):
         directory = resolve_save_directory(save_directory)
         saved = []
         for frame in image:
-            path = _next_save_path(directory, ".png")
+            path = _next_save_path(directory, ".png", prefix)
             _to_pil(frame).save(path, pnginfo=pnginfo)
             saved.append(path)
         cls._last_auto_saved[key] = digest
         return saved
 
     @classmethod
-    def execute(cls, auto_save=False, save_directory="", **kwargs) -> io.NodeOutput:
+    def execute(cls, auto_save=False, save_directory="", filename_prefix="", **kwargs) -> io.NodeOutput:
+        prefix = save_prefix(filename_prefix)
         props = cls._node_properties()
         slot = int(props.get("selected_index", 0)) + 1
         locked = int(props.get(f"lock_{slot}", 0))
@@ -185,7 +199,7 @@ class CryogenImagePreviewSwitchNode(io.ComfyNode):
             _save_png(image, os.path.join(folder_paths.get_temp_directory(), snapshot), pnginfo)
             preview.append({"filename": snapshot, "subfolder": "", "type": "temp"})
             if auto_save:
-                auto_saved = [os.path.basename(p) for p in cls._auto_save(image, slot, save_directory, pnginfo)]
+                auto_saved = [os.path.basename(p) for p in cls._auto_save(image, slot, save_directory, prefix, pnginfo)]
         elif locked and lock_file:
             preview.append({"filename": lock_file, "subfolder": "", "type": "input"})
 
@@ -210,7 +224,9 @@ class CryogenImagePreviewSwitchNode(io.ComfyNode):
         return io.NodeOutput(
             selected,
             *slot_outputs,
-            ui={"newly_locked": newly_locked, "cryo_preview": preview, "auto_saved": auto_saved},
+            ui={"newly_locked": newly_locked, "cryo_preview": preview, "auto_saved": auto_saved,
+                # Lets the Save button use wired-in values, which the frontend can't read.
+                "cryo_save_settings": [{"save_directory": save_directory, "filename_prefix": filename_prefix}]},
         )
 
 
@@ -242,4 +258,5 @@ async def save_image(request):
         directory = resolve_save_directory(data.get("save_directory", ""))
     except OSError as e:
         return web.json_response({"success": False, "error": f"Cannot use save directory: {e}"})
-    return await _copy_requested_image(data, lambda ext: _next_save_path(directory, ext))
+    prefix = save_prefix(data.get("filename_prefix", ""))
+    return await _copy_requested_image(data, lambda ext: _next_save_path(directory, ext, prefix))
